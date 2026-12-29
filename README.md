@@ -175,8 +175,9 @@ sml-pkg lock             # alias for resolve
 sml-pkg mlb [--out F]     # print (or write) the dependency .mlb
 sml-pkg sync [--dry-run]  # fetch missing dependencies, and theirs, into lib/ with git clone
 sml-pkg vendor           # alias for sync
-sml-pkg build PROG.mlb [--out F]  # generate the dependency .mlb (F, default
-                          # bin/sml-pkg.mlb), then compile PROG.mlb to bin/<repo>
+sml-pkg build [--out F]   # generate the dependency .mlb (F, default bin/sml-pkg.mlb)
+                          # and compile it to bin/sml-pkg
+sml-pkg build PROG.mlb [--out F]  # same, but compile PROG.mlb to bin/<repo>
 ```
 
 All dependency math is delegated to the pure `structure Pkg`; the driver only

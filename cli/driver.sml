@@ -155,10 +155,11 @@ struct
 
   val staging = "lib/.sml-pkg-staging"
 
+  fun isLink p = OS.FileSys.isLink p handle OS.SysErr _ => false
+
   (* Delete the staging tree. Symbolic links are removed, never followed. *)
   fun removeStaging () =
     let
-      fun isLink p = OS.FileSys.isLink p handle OS.SysErr _ => false
       fun remove p =
         if not (isLink p) andalso isDir p then
           ( List.app (fn n => remove (OS.Path.concat (p, n))) (listDir p)
@@ -190,9 +191,19 @@ struct
       val subtree = OS.Path.concat (staging, target)
       val stagedPkg = OS.Path.concat (staging, "sml.pkg")
       val subtreePkg = OS.Path.concat (subtree, "sml.pkg")
+      (* A cloned repository may hold symbolic links to anywhere. Moving
+         files through one would change something outside lib/. *)
+      fun hasLink (_, []) = false
+        | hasLink (dir, name :: rest) =
+            let val p = OS.Path.concat (dir, name)
+            in isLink p orelse hasLink (p, rest) end
       fun go () =
         ( if gitClone ("https://" ^ importPath ^ ".git") staging then ()
           else raise DriverError ("git clone failed for " ^ importPath)
+        ; if hasLink (staging, String.fields (fn c => c = #"/") target) then
+            raise DriverError
+              (importPath ^ " has a symbolic link in " ^ target)
+          else ()
         ; if isDir subtree then ()
           else raise DriverError
             (importPath ^ " has no " ^ target ^ "/ directory to vendor")

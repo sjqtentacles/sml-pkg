@@ -14,10 +14,12 @@
      sml-pkg vendor             alias for sync.
      sml-pkg mlb    [--out F]   generate the dependency .mlb and print it
                                 (or write it to F).
-     sml-pkg build PROG.mlb [--out F]
+     sml-pkg build [PROG.mlb] [--out F]
                                 generate the dependency .mlb (default
                                 bin/sml-pkg.mlb) and compile the program's
                                 own PROG.mlb with `mlton` to bin/<repo>.
+                                Without PROG.mlb, compile the dependency
+                                .mlb itself to bin/sml-pkg.
 
    Only `sync`/`build` touch the network/processes; `resolve`/`lock`/`mlb`
    are pure transforms over on-disk data. All dependency math is delegated
@@ -109,21 +111,22 @@ struct
       ok ()
     end
 
-  fun cmdBuild ([], _) =
-        err "build needs the program's .mlb: sml-pkg build PROG.mlb"
-    | cmdBuild (_ :: _ :: _, _) = err "build takes a single .mlb"
-    | cmdBuild ([prog], out) =
+  fun cmdBuild (_ :: _ :: _, _) = err "build takes a single .mlb"
+    | cmdBuild (progs, out) =
     let
       val r = resolveOrDie ()
       val mlbText = Pkg.mlb Pkg.defaultMlbConfig r
       val mlbFile =
         case out of SOME f => f | NONE => "bin/sml-pkg.mlb"
-      val binary = "bin/" ^ Pkg.repoName (#root r)
+      val (source, binary) =
+        case progs of
+          prog :: _ => (prog, "bin/" ^ Pkg.repoName (#root r))
+        | [] => (mlbFile, "bin/sml-pkg")
     in
       Driver.mkdirs "bin";
       Driver.writeFile mlbFile mlbText;
       print ("generated " ^ mlbFile ^ "\n");
-      if Driver.runMlton prog binary then
+      if Driver.runMlton source binary then
         (print ("build complete: " ^ binary ^ "\n"); ok ())
       else
         err "mlton build failed"
@@ -149,7 +152,7 @@ struct
       val buildSpec   =
         strOpt "out" (SOME #"o") {required = false, default = NONE}
                "write the .mlb here (default bin/sml-pkg.mlb)"
-               (spec "build" "generate the .mlb and compile PROG.mlb with mlton")
+               (spec "build" "generate the .mlb and compile it, or PROG.mlb, with mlton")
       val top = spec "sml-pkg" "pure SML package resolver + thin build driver"
     in
       sub "resolve" resolveSpec

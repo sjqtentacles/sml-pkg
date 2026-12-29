@@ -43,7 +43,8 @@ sig
      directory and move the package's own subtree, the repository's
      `lib/<importPath>/`, to `vendorDir importPath`, together with the
      repository's `sml.pkg` so that `scanRegistry` knows its requires. Only
-     `github.com/<owner>/<repo>` paths are supported. Raises DriverError on
+     `github.com/<owner>/<repo>` paths are supported, and `lib/<importPath>`
+     must not be or pass through a symbolic link in the clone. Raises DriverError on
      failure, leaving nothing at `vendorDir importPath`. *)
   val fetchPackage : string -> unit
 
