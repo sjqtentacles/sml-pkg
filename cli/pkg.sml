@@ -7,13 +7,17 @@
      sml-pkg lock               alias for resolve.
      sml-pkg sync   [--dry-run] ensure every resolved dependency is present
                                 under lib/github.com/...; `git clone` the
-                                missing ones (the impure edge). --dry-run
-                                only reports what would be fetched.
+                                missing ones (the impure edge), including
+                                the requires of what was just fetched.
+                                --dry-run only reports what would be fetched
+                                (as far as the manifests on disk tell).
      sml-pkg vendor             alias for sync.
      sml-pkg mlb    [--out F]   generate the dependency .mlb and print it
                                 (or write it to F).
-     sml-pkg build  [--out F]   generate the .mlb (default bin/sml-pkg.mlb)
-                                and invoke `mlton` on it.
+     sml-pkg build PROG.mlb [--out F]
+                                generate the dependency .mlb (default
+                                bin/sml-pkg.mlb) and compile the program's
+                                own PROG.mlb with `mlton` to bin/<repo>.
 
    Only `sync`/`build` touch the network/processes; `resolve`/`lock`/`mlb`
    are pure transforms over on-disk data. All dependency math is delegated
@@ -64,47 +68,63 @@ struct
 
   fun cmdSync dryRun =
     let
-      val r = resolveOrDie ()
-      val order = #order r
-      fun dest (d : Pkg.resolved) = Driver.vendorDir (#path d)
-      val missing =
-        List.filter (fn d => not (Driver.exists (dest d))) order
-    in
-      if null missing then
-        (print "all dependencies present.\n"; ok ())
-      else if dryRun then
-        ( List.app (fn d => print ("would fetch " ^ #path d ^ " -> "
-                                   ^ dest d ^ "\n")) missing
-        ; ok () )
-      else
+      val m = Driver.loadManifest root
+
+      (* Resolution stops at the first package the registry does not know.
+         Handle that one and resolve again, until nothing is missing: a
+         fetched package brings its own requires. In a dry run the packages
+         reported so far count as leaves, since their manifests are not
+         here. *)
+      fun go handled =
         let
-          fun fetch (d : Pkg.resolved) =
-            let
-              val url = "https://" ^ #path d ^ ".git"
-              val target = dest d
-            in
-              print ("fetching " ^ #path d ^ " -> " ^ target ^ "\n");
-              if Driver.gitClone url target then ()
-              else err ("git clone failed for " ^ #path d)
-            end
+          val onDisk = Driver.scanRegistry root
+          fun reg path =
+            case onDisk path of
+              SOME m' => SOME m'
+            | NONE =>
+                if dryRun andalso List.exists (fn p => p = path) handled
+                then SOME { name = path, requires = [] }
+                else NONE
         in
-          List.app fetch missing;
-          print "sync complete.\n";
-          ok ()
+          case Pkg.resolve (m, reg) of
+            Pkg.Ok _ => handled
+          | Pkg.Err (Pkg.Missing { path, ... }) =>
+              let
+                val dest = Driver.vendorDir path
+              in
+                if dryRun then
+                  print ("would fetch " ^ path ^ " -> " ^ dest ^ "\n")
+                else
+                  ( print ("fetching " ^ path ^ " -> " ^ dest ^ "\n")
+                  ; Driver.fetchPackage path );
+                go (path :: handled)
+              end
+          | Pkg.Err e => err (Pkg.resolveErrorToString e)
         end
+      val handled = go []
+    in
+      if null handled then print "all dependencies present.\n"
+      else if dryRun then ()
+      else print "sync complete.\n";
+      ok ()
     end
 
-  fun cmdBuild out =
+  fun cmdBuild ([], _) =
+        err "build needs the program's .mlb: sml-pkg build PROG.mlb"
+    | cmdBuild (_ :: _ :: _, _) = err "build takes a single .mlb"
+    | cmdBuild ([prog], out) =
     let
       val r = resolveOrDie ()
       val mlbText = Pkg.mlb Pkg.defaultMlbConfig r
       val mlbFile =
         case out of SOME f => f | NONE => "bin/sml-pkg.mlb"
+      val binary = "bin/" ^ Pkg.repoName (#root r)
     in
+      Driver.mkdirs "bin";
       Driver.writeFile mlbFile mlbText;
       print ("generated " ^ mlbFile ^ "\n");
-      if Driver.runMlton mlbFile "bin/sml-pkg" then
-        (print "build complete: bin/sml-pkg\n"; ok ())
+      if Driver.runMlton prog binary then
+        (print ("build complete: " ^ binary ^ "\n"); ok ())
       else
         err "mlton build failed"
     end
@@ -129,7 +149,7 @@ struct
       val buildSpec   =
         strOpt "out" (SOME #"o") {required = false, default = NONE}
                "write the .mlb here (default bin/sml-pkg.mlb)"
-               (spec "build" "generate the .mlb and invoke mlton")
+               (spec "build" "generate the .mlb and compile PROG.mlb with mlton")
       val top = spec "sml-pkg" "pure SML package resolver + thin build driver"
     in
       sub "resolve" resolveSpec
@@ -147,13 +167,13 @@ struct
     | ["sync"]    => cmdSync (Cli.getBool r "dry-run")
     | ["vendor"]  => cmdSync (Cli.getBool r "dry-run")
     | ["mlb"]     => cmdMlb (Cli.getString r "out")
-    | ["build"]   => cmdBuild (Cli.getString r "out")
+    | ["build"]   => cmdBuild (Cli.positionals r, Cli.getString r "out")
     | _ => (print (Cli.usage spec); ok ())
 
   val () =
-    case Cli.parseArgv spec of
-      Cli.Ok r => dispatch r
-    | Cli.Err e => err e
+    (case Cli.parseArgv spec of
+       Cli.Ok r => dispatch r
+     | Cli.Err e => err e)
     handle Driver.DriverError m => err m
          | e => err (exnMessage e)
 end

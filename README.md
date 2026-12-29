@@ -45,8 +45,8 @@ require {
 - Each dependency is an import path optionally followed by a single
   whitespace-separated version token — an integer like `1`, or a pseudo-version
   like `0.0.0-20260621120446+2466b0395...`. The token is preserved verbatim.
-- Blank lines and `(* ... *)` whole-line comments (including trailing inline
-  comments) are ignored. Duplicate dependencies are rejected.
+- Blank lines, `(* ... *)` whole-line comments (including trailing inline
+  comments) and lines starting with `#` are ignored. Duplicate dependencies are rejected.
 
 ## The `sml.lock` format
 
@@ -86,6 +86,7 @@ signature PKG = sig
 
   val parse    : string -> (manifest, parseError) result
   val render   : manifest -> string
+  val validate : manifest -> (manifest, string) result
   val repoName : string -> string
 
   type registry = string -> manifest option
@@ -115,7 +116,7 @@ end
 ## Resolution semantics
 
 - **Transitive closure** of the root's `require` graph (the root itself is not
-  listed in `order`).
+  listed in `order`; a dependency back on the root is a cycle).
 - **Deterministic topological order**: Kahn's algorithm with a
   lexicographic-smallest tie-break, so the order is reproducible across runs and
   compilers.
@@ -172,16 +173,18 @@ parser. Build it with `make driver` (MLton); it produces `bin/sml-pkg`:
 sml-pkg resolve          # read ./sml.pkg, resolve against vendored lib/, write ./sml.lock
 sml-pkg lock             # alias for resolve
 sml-pkg mlb [--out F]     # print (or write) the dependency .mlb
-sml-pkg sync [--dry-run]  # git clone any missing vendored dependencies into lib/
+sml-pkg sync [--dry-run]  # fetch missing dependencies, and theirs, into lib/ with git clone
 sml-pkg vendor           # alias for sync
-sml-pkg build [--out F]   # generate the .mlb and invoke mlton
+sml-pkg build PROG.mlb [--out F]  # generate the dependency .mlb (F, default
+                          # bin/sml-pkg.mlb), then compile PROG.mlb to bin/<repo>
 ```
 
 All dependency math is delegated to the pure `structure Pkg`; the driver only
 adds I/O. **Safety:** shell-outs are restricted to `git`/`mlton`, and clones
-only ever write into the repo's own `lib/` subtree — the driver never deletes
-anything. What the driver can do well today: `resolve`, `lock`, and `mlb` are
-robust pure transforms over on-disk data; `sync` clones missing repos and
+only ever write into the repo's own `lib/` subtree — the only thing the driver
+deletes is its own staging directory, `lib/.sml-pkg-staging`. What the driver can do well today: `resolve`, `lock`, and `mlb` are
+robust pure transforms over on-disk data; `sync` clones missing repos,
+keeping only each package's own `lib/<path>/` subtree and its `sml.pkg`, and
 `build` runs MLton. What it deliberately leaves thin: it does not yet pin to or
 verify the pseudo-version of a clone, and Poly/ML driving is left to the
 existing `tools/polybuild` rather than reimplemented here.
@@ -197,6 +200,7 @@ make all-tests   # both (byte-identical)
 make example     # build + run the deterministic demo
 make driver      # build the impure CLI (bin/sml-pkg)
 make smoke       # build the driver, then `sml-pkg resolve` here
+make test-driver # build the driver, then run test/driver.sh (needs git, no network)
 make clean
 ```
 
@@ -232,15 +236,16 @@ examples/
   demo.sml       parse + resolve (diamond) + lockfile + mlb walkthrough
 test/
   harness.sml    shared assertion harness
-  test.sml       parse / resolve / lockfile / mlb golden vectors (31 checks)
+  test.sml       parse / resolve / lockfile / mlb golden vectors (49 checks)
+  driver.sh      shell tests for the impure CLI (make test-driver)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-31 deterministic golden checks: parsing every observed `sml.pkg` shape
-(leaf, multi-require, integer and pseudo-version pins, comments/blank lines,
+49 deterministic golden checks: parsing every observed `sml.pkg` shape
+(leaf, multi-require, integer and pseudo-version pins, comments/blank lines, `#` comments,
 round-trip via `render`) and the error cases (missing `package`, unterminated
 block, duplicate dep, malformed line, trailing junk); resolving a **diamond**
 (shared dependency collapses to one node in topological order), **missing**

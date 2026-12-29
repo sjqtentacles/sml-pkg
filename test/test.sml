@@ -94,6 +94,29 @@ struct
       val () = checkStringList "inline-comment dep"
                  ([sj ^ "sml-codec"], List.map #path (#requires m4))
 
+      (* `#` comment lines: the manifest of the collection's sml-window *)
+      val m5 = okManifest
+        ("package github.com/sjqtentacles/sml-window\n\n" ^
+         "# IMPURE TOOL - not a pure dual-compiler library.  Opens a real OS window via a\n" ^
+         "# tiny minifb (https://github.com/emoon/minifb) FFI shim and runs the live\n" ^
+         "# sml-ui toolkit on screen.  MLton-only (uses _import); excluded from the\n" ^
+         "# byte-identical guarantee.  Vendors sml-ui and its whole pure dependency\n" ^
+         "# diamond verbatim under lib/.\n\n" ^
+         "require {\n" ^
+         String.concat
+           (List.map (fn n => "  github.com/sjqtentacles/" ^ n ^ "\n")
+              ["sml-color", "sml-inflate", "sml-image", "sml-raster",
+               "sml-pretty", "sml-svg", "sml-canvas2d", "sml-font",
+               "sml-unicode", "sml-text-layout", "sml-layout", "sml-signal",
+               "sml-ui"]) ^
+         "}\n")
+      val () = checkInt "# comment lines before require (sml-window)"
+                 (13, length (#requires m5))
+      val m6 = okManifest
+        "# top\npackage a\nrequire {\n  # inside (* both *)\n  b #1\n}\n\t# after\n"
+      val () = check "# comments anywhere; # inside a token is content"
+                 (m6 = manifestOf ("a", [("b", SOME "#1")]))
+
       val () = section "parse: round-trip via render"
       val rt = P.render m1
       val () = checkString "render canonical form"
@@ -106,7 +129,41 @@ struct
       val () = check "parse o render = id (names)"
                  (#name (okManifest rt) = #name m1)
 
+      val () = section "validate: hand-built manifests"
+      fun valid m = case P.validate m of P.Ok m' => m' = m | P.Err _ => false
+      fun invalid m = case P.validate m of P.Ok _ => false | P.Err _ => true
+      val hand = manifestOf ("a", [("b", SOME "1"), ("c", NONE), ("#", SOME "x")])
+      val () = check "parsed manifests are valid"
+                 (List.all valid [m0, m1, m2, m3, m4, m5, m6])
+      val () = check "valid manifests round-trip"
+                 (List.all (fn m => okManifest (P.render m) = m)
+                    [m0, m1, m2, m3, m4, m5, m6])
+      val () = check "empty version rejected" (invalid (manifestOf ("a", [("b", SOME "")])))
+      val () = check "bad names rejected"
+                 (List.all (fn n => invalid (manifestOf (n, [])))
+                    ["", "a b", "a\tb", "a\nb", "a(*b"])
+      val () = check "bad paths rejected"
+                 (invalid hand andalso
+                  List.all (fn p => invalid (manifestOf ("a", [(p, NONE)])))
+                    ["", "b c", "b\r", "b(*", "#b", "}"])
+      val () = check "bad versions rejected"
+                 (List.all (fn v => invalid (manifestOf ("a", [("b", SOME v)])))
+                    ["1 2", "1\n", "1(*"])
+      val () = check "duplicate path rejected"
+                 (invalid (manifestOf ("a", [("b", NONE), ("b", SOME "1")])))
+
       val () = section "parse: errors as values"
+      fun errLine src =
+        case P.parse src of P.Ok _ => 0 | P.Err { line, ... } => line
+      val () = checkInt "missing package, empty text: line 1" (1, errLine "")
+      val () = checkInt "missing package, one blank line: line 1" (1, errLine "\n")
+      val () = checkInt "missing package, two lines: line 2" (2, errLine "\n(* c *)")
+      val () = checkInt "unterminated require: last line"
+                 (3, errLine "package a\nrequire {\n  b\n")
+      val () = checkInt "unterminated require, no final newline: last line"
+                 (3, errLine "package a\nrequire {\n  b")
+      val () = checkInt "content after `}` on its line rejected"
+                 (3, errLine "package a\nrequire {\n} x\n}\n")
       val () = check "missing package"
         (case P.parse "require {\n}\n" of P.Err _ => true | _ => false)
       val () = check "unterminated require"
@@ -193,6 +250,21 @@ struct
         ([sj ^ "x", sj ^ "y", sj ^ "z", sj ^ "x"],
          (case P.resolve (appCycle, regCycle) of
             P.Err (P.Cycle c) => c | _ => ["?"]))
+
+      (* the root is never looked up in the registry *)
+      val rootAB = manifestOf ("a", [("b", NONE)])
+      val bA = ("b", manifestOf ("b", [("a", NONE)]))
+      fun cycleOf (m, assoc) =
+        case P.resolve (m, P.registryOf assoc) of
+          P.Err (P.Cycle c) => c
+        | P.Err e => [P.resolveErrorToString e]
+        | P.Ok r => "ok" :: orderPaths r
+      val () = checkStringList "cycle through root, other root manifest in registry"
+        (["a", "b", "a"], cycleOf (rootAB, [bA, ("a", manifestOf ("a", []))]))
+      val () = checkStringList "cycle through root, root not in registry"
+        (["a", "b", "a"], cycleOf (rootAB, [bA]))
+      val () = checkStringList "root requiring itself"
+        (["a", "a"], cycleOf (manifestOf ("a", [("a", NONE)]), []))
 
       val () = section "resolve: versions"
       val rv = okResolution (appDiamond, regVersioned)

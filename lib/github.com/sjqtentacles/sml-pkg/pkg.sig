@@ -17,8 +17,8 @@
    block lists zero or more dependencies, one per line, each an import path
    optionally followed by a single whitespace-separated version token (an
    integer like `1`, or a pseudo-version like
-   `0.0.0-20260621120446+2466b0395...`). Blank lines and `(* ... *)` line
-   comments are ignored.
+   `0.0.0-20260621120446+2466b0395...`). Blank lines, `(* ... *)` line
+   comments and lines whose first non-blank character is `#` are ignored.
 
    Everything in this structure is a pure, deterministic string/data
    transform -- no I/O, no clock, no environment. The same inputs always
@@ -57,17 +57,26 @@ sig
   (* ---- Parse errors --------------------------------------------------- *)
 
   (* Parse failures carry the 1-based line number and a deterministic,
-     human-readable message. *)
+     human-readable message. Errors found at end of input report the last
+     line of the text. *)
   type parseError = { line : int, message : string }
 
   (* Parse the textual content of an `sml.pkg` file into a `manifest`.
      Pure and total: never raises, returns `Err` on malformed input. *)
   val parse : string -> (manifest, parseError) result
 
-  (* Render a manifest back to canonical `sml.pkg` text. `parse o render`
-     is the identity on the manifest model (round-trips), and the output is
-     stable and sorted-free (requires are emitted in declaration order). *)
+  (* Render a manifest back to canonical `sml.pkg` text. For a manifest that
+     `validate` accepts (every result of `parse` is one), `parse o render` is
+     the identity (round-trips). `render` itself does not check its argument,
+     so validate hand-built manifests first. The output is stable and
+     sorted-free (requires are emitted in declaration order). *)
   val render : manifest -> string
+
+  (* Check that a manifest can be written as `sml.pkg` text: the name and
+     every path and version are non-empty and free of whitespace and
+     comment openers, no required path starts with `#` or is `}`, and no
+     path is required twice. Returns the manifest unchanged, or a message. *)
+  val validate : manifest -> (manifest, string) result
 
   (* The short repository name of an import path, i.e. the final path
      segment: "github.com/sjqtentacles/sml-cli" -> "sml-cli". *)
@@ -99,7 +108,8 @@ sig
 
   (* A full resolution: the root package's import path and the transitive
      dependencies in a deterministic topological order (dependencies before
-     dependents). The root itself is NOT included in `order`. *)
+     dependents). The root itself is NOT included in `order`; a dependency
+     on the root is a `Cycle`. *)
   type resolution = { root : string, order : resolved list }
 
   (* Why a resolution failed. `Missing` names an import path that some
@@ -115,7 +125,8 @@ sig
 
   (* Resolve a root manifest against a registry: walk the transitive
      `require` graph, detect missing packages, version conflicts, and
-     cycles, and produce a deterministic topological order. Pure. *)
+     cycles, and produce a deterministic topological order. The registry is
+     never asked for the root's own path: the given manifest is used. Pure. *)
   val resolve : manifest * registry -> (resolution, resolveError) result
 
   (* ---- Lockfile ------------------------------------------------------- *)

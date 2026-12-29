@@ -144,6 +144,71 @@ struct
     else
       raise DriverError ("refusing to clone outside lib/: " ^ dest)
 
+  (* ---- fetching ------------------------------------------------------- *)
+
+  fun mkdirs dir =
+    if dir = "" orelse isDir dir then ()
+    else
+      ( mkdirs (OS.Path.dir dir)
+      ; OS.FileSys.mkDir dir
+        handle OS.SysErr _ => raise DriverError ("cannot create " ^ dir) )
+
+  val staging = "lib/.sml-pkg-staging"
+
+  (* Delete the staging tree. Symbolic links are removed, never followed. *)
+  fun removeStaging () =
+    let
+      fun isLink p = OS.FileSys.isLink p handle OS.SysErr _ => false
+      fun remove p =
+        if not (isLink p) andalso isDir p then
+          ( List.app (fn n => remove (OS.Path.concat (p, n))) (listDir p)
+          ; OS.FileSys.rmDir p )
+        else OS.FileSys.remove p
+    in
+      if isLink staging orelse exists staging then
+        remove staging
+        handle OS.SysErr _ => raise DriverError ("cannot remove " ^ staging)
+      else ()
+    end
+
+  (* The layout `scanRegistry` reads back: github.com/<owner>/<repo>. *)
+  fun supportedPath p =
+    case String.fields (fn c => c = #"/") p of
+      ["github.com", owner, repo] =>
+        List.all (fn s => s <> "" andalso s <> "." andalso s <> "..")
+                 [owner, repo]
+    | _ => false
+
+  fun fetchPackage importPath =
+    let
+      val () =
+        if supportedPath importPath then ()
+        else raise DriverError
+          ("cannot fetch " ^ importPath
+           ^ ": only github.com/<owner>/<repo> paths are supported")
+      val target = vendorDir importPath
+      val subtree = OS.Path.concat (staging, target)
+      val stagedPkg = OS.Path.concat (staging, "sml.pkg")
+      val subtreePkg = OS.Path.concat (subtree, "sml.pkg")
+      fun go () =
+        ( if gitClone ("https://" ^ importPath ^ ".git") staging then ()
+          else raise DriverError ("git clone failed for " ^ importPath)
+        ; if isDir subtree then ()
+          else raise DriverError
+            (importPath ^ " has no " ^ target ^ "/ directory to vendor")
+        ; if exists stagedPkg andalso not (exists subtreePkg) then
+            OS.FileSys.rename { old = stagedPkg, new = subtreePkg }
+          else ()
+        ; mkdirs (OS.Path.dir target)
+        ; OS.FileSys.rename { old = subtree, new = target } )
+        handle OS.SysErr (m, _) =>
+          raise DriverError ("cannot vendor " ^ importPath ^ ": " ^ m)
+    in
+      removeStaging ();
+      go () handle e => (removeStaging (); raise e);
+      removeStaging ()
+    end
+
   fun runMlton mlbFile out =
     systemOk ("mlton -output " ^ shquote out ^ " " ^ shquote mlbFile)
 end
