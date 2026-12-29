@@ -32,11 +32,12 @@ struct
     | VString of string
     | VList   of string list
 
-  (* Bindings map a long name to its recovered value. *)
+  (* Bindings map a long name to its recovered value, plus every value of a
+     repeated integer option (empty for all other kinds). *)
   datatype result = Result of {
     cmd : string list,
     positionals : string list,
-    bindings : (string * value) list
+    bindings : (string * value * int list) list
   }
 
   type error = string
@@ -86,10 +87,38 @@ struct
 
   (* ---- Parsing --------------------------------------------------------- *)
 
-  (* Accumulator state during a single (sub)spec parse. `seen` collects
-     (long, raw-occurrence) pairs in encounter order; `pos` the positionals. *)
-  fun parseSpec sp (cmdPath : string list) (args0 : string list) : result parsed =
+  (* The whole of `raw` as a decimal integer within the signed 32-bit range.
+     `Int.fromString` RAISES Overflow past 2^31 on a 32-bit `int` (MLton) yet
+     accepts far larger values on a 63-bit `int` (Poly/ML): an untrusted
+     oversized value would crash one compiler and diverge on the other. Going
+     through IntInf makes the parse total. IntInf.fromString also skips leading
+     whitespace and stops at the first non-digit, so the shape (an optional
+     sign, then only digits) is checked first. *)
+  fun intOf raw =
     let
+      val digits =
+        if raw <> "" andalso Char.contains "+-~" (String.sub (raw, 0))
+        then String.extract (raw, 1, NONE)
+        else raw
+    in
+      if digits = "" orelse not (CharVector.all Char.isDigit digits) then NONE
+      else
+        case IntInf.fromString raw of
+            SOME n =>
+              if n >= ~2147483648 andalso n <= 2147483647
+              then SOME (IntInf.toInt n)
+              else NONE
+          | NONE => NONE
+    end
+
+  (* Accumulator state during a single (sub)spec parse. `seen` collects
+     (long, type, repeated, raw-occurrence) entries in encounter order; `pos`
+     the positionals. `outer` carries what the enclosing specs of a subcommand
+     recovered: their bindings and their `seen` entries. *)
+  fun parseSpec sp (cmdPath : string list) outer (args0 : string list) : result parsed =
+    let
+      val (outerBindings, outerSeen) = outer
+
       (* Record an occurrence of option `a` with raw value `raw`. *)
       fun add seen a raw = seen @ [(#long a, #argType a, #repeated a, raw)]
 
@@ -158,11 +187,11 @@ struct
         end
 
       (* Main token loop. Returns once all tokens are consumed. *)
-      and loop [] seen pos = finish seen (List.rev pos)
+      and loop [] seen pos = finish false seen (List.rev pos)
         | loop (tok :: rest) seen pos =
             if tok = "--" then
               (* Everything after "--" is positional. *)
-              finish seen (List.rev pos @ rest)
+              finish false seen (List.rev pos @ rest)
             else if String.isPrefix "--" tok then
               longTok tok rest seen pos
             else if String.size tok >= 2 andalso String.sub (tok, 0) = #"-"
@@ -173,73 +202,75 @@ struct
                  positional), otherwise an ordinary positional. *)
               (case (pos, findSub sp tok) of
                    ([], SOME (subname, subspec)) =>
-                     parseSpec subspec (cmdPath @ [subname]) rest
+                     (case finish true seen [] of
+                          Err e => Err e
+                        | Ok (Result {bindings, ...}) =>
+                            parseSpec subspec (cmdPath @ [subname])
+                              (bindings, seen @ outerNotIn seen) rest)
                  | _ => loop rest seen (tok :: pos))
 
+      (* Entries of the enclosing specs that `seen` does not override. *)
+      and outerNotIn seen =
+        List.filter
+          (fn (l, _, _, _) => not (List.exists (fn (l', _, _, _) => l' = l) seen))
+          outerSeen
+
       (* Turn the raw occurrences + positionals into a result, applying
-         defaults, requiredness, and int typing. *)
-      and finish seen pos =
+         defaults, requiredness, and int typing. `dispatched` is true for the
+         options before a subcommand, where `required` is waived. *)
+      and finish dispatched seen pos =
         let
-          (* Build the value for one declared arg from its occurrences. *)
-          fun occOf long =
+          (* The occurrences of one declared arg. One that this spec was not
+             given but an enclosing spec was, under the same name and kind,
+             uses those. *)
+          fun occOf (a : arg) =
             List.mapPartial
-              (fn (l, _, _, raw) => if l = long then SOME raw else NONE) seen
+              (fn (l, ty, rep, raw) =>
+                 if l = #long a andalso ty = #argType a andalso rep = #repeated a
+                 then SOME raw else NONE)
+              (seen @ outerNotIn seen)
+
+          fun missing (a : arg) =
+            if #required a andalso not dispatched
+            then Err ("missing required option --" ^ #long a)
+            else Ok NONE
+
+          (* The raw values that apply to a value-bearing option: what was
+             given, else the default, else nothing. *)
+          fun rawsOf (a : arg) =
+            case (occOf a, #default a) of
+                ([], SOME d) => [d]
+              | (occ, _) => occ
 
           fun build (a : arg) =
-            let val occ = occOf (#long a) in
-              case #argType a of
-                  Flag => Ok (SOME (#long a, VBool (not (null occ))))
-                | StrOpt =>
-                    if #repeated a then
-                      (case occ of
-                           [] => Ok NONE
-                         | _ => Ok (SOME (#long a, VList occ)))
-                    else
-                      (case occ of
-                           [] =>
-                             (case #default a of
-                                  SOME d => Ok (SOME (#long a, VString d))
-                                | NONE =>
-                                    if #required a
-                                    then Err ("missing required option --"
-                                              ^ #long a)
-                                    else Ok NONE)
-                         | _ =>
-                             Ok (SOME (#long a, VString (List.last occ))))
-                | IntOpt =>
-                    let
-                      val rawOpt =
-                        case occ of
-                            [] => #default a
-                          | _ => SOME (List.last occ)
-                    in
-                      case rawOpt of
-                          NONE =>
-                            if #required a
-                            then Err ("missing required option --" ^ #long a)
-                            else Ok NONE
-                        | SOME raw =>
-                            (* Bound the value to the signed 32-bit range.
-                               `Int.fromString` RAISES Overflow past 2^31 on a
-                               32-bit `int` (MLton) yet accepts far larger
-                               values on a 63-bit `int` (Poly/ML): an untrusted
-                               oversized value would crash one compiler and
-                               diverge on the other. Going through IntInf makes
-                               the parse total; out-of-range takes the same
-                               "expects an integer" error path. *)
-                            (case IntInf.fromString raw of
-                                 SOME n =>
-                                   if n >= ~2147483648 andalso n <= 2147483647
-                                   then Ok (SOME (#long a, VInt (IntInf.toInt n)))
-                                   else Err ("option --" ^ #long a
-                                             ^ " expects an integer, got \""
-                                             ^ raw ^ "\"")
-                               | NONE =>
-                                   Err ("option --" ^ #long a
-                                        ^ " expects an integer, got \""
-                                        ^ raw ^ "\""))
-                    end
-            end
+            case #argType a of
+                Flag => Ok (SOME (#long a, VBool (not (null (occOf a))), []))
+              | StrOpt =>
+                  (case rawsOf a of
+                       [] => missing a
+                     | raws =>
+                         Ok (SOME (#long a,
+                                   if #repeated a then VList raws
+                                   else VString (List.last raws), [])))
+              | IntOpt =>
+                  (* Every occurrence is checked, also those that a later one
+                     overrides. *)
+                  let
+                    fun ints [] acc =
+                          Ok (SOME (#long a, VInt (List.hd acc),
+                                    if #repeated a then List.rev acc else []))
+                      | ints (raw :: rest) acc =
+                          (case intOf raw of
+                               SOME n => ints rest (n :: acc)
+                             | NONE =>
+                                 Err ("option --" ^ #long a
+                                      ^ " expects an integer, got \""
+                                      ^ raw ^ "\""))
+                  in
+                    case rawsOf a of
+                        [] => missing a
+                      | raws => ints raws []
+                  end
 
           fun gather [] acc = Ok (List.rev acc)
             | gather (a :: rest) acc =
@@ -252,13 +283,17 @@ struct
               Err e => Err e
             | Ok bindings =>
                 Ok (Result {cmd = cmdPath, positionals = pos,
-                            bindings = bindings})
+                            bindings =
+                              bindings
+                              @ List.filter
+                                  (fn (l, _, _) => not (isSome (findLong sp l)))
+                                  outerBindings})
         end
     in
       loop args0 [] []
     end
 
-  fun parse sp args = parseSpec sp [] args
+  fun parse sp args = parseSpec sp [] ([], []) args
 
   fun parseArgv sp = parse sp (CommandLine.arguments ())
 
@@ -268,8 +303,8 @@ struct
   fun positionals (Result {positionals = p, ...}) = p
 
   fun get (Result {bindings, ...}) long =
-    Option.map (fn (_, v) => v)
-      (List.find (fn (l, _) => l = long) bindings)
+    Option.map (fn (_, v, _) => v)
+      (List.find (fn (l, _, _) => l = long) bindings)
 
   fun getBool r long =
     case get r long of SOME (VBool b) => b | _ => false
@@ -288,6 +323,11 @@ struct
 
   fun getList r long =
     case get r long of SOME (VList xs) => xs | _ => []
+
+  fun getIntList (Result {bindings, ...}) long =
+    case List.find (fn (l, _, _) => l = long) bindings of
+        SOME (_, _, ns) => ns
+      | NONE => []
 
   (* ---- Help / usage --------------------------------------------------- *)
 

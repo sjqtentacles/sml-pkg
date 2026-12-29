@@ -54,9 +54,10 @@ sig
   val flag : string -> char option -> string -> spec -> spec
 
   (* `intOpt long short {required, default} help`: an option taking an int.
-     The value must parse within the signed 32-bit range; a non-numeric or
-     oversized value is a parse error ("expects an integer"), never an
-     overflow of the default `int`. *)
+     The whole value must be a decimal integer (an optional sign `-`, `~` or
+     `+`, then digits) within the signed 32-bit range; anything else, in any
+     occurrence of the option, is a parse error ("expects an integer"), never
+     an overflow of the default `int`. *)
   val intOpt :
     string -> char option -> {required : bool, default : int option}
     -> string -> spec -> spec
@@ -71,7 +72,11 @@ sig
 
   (* `sub name subspec parent`: register a subcommand. When the first
      positional token matches `name`, the remaining args are parsed with
-     `subspec` and dispatched there. *)
+     `subspec` and dispatched there. Options given before the name belong to
+     `parent`: they are checked, and they and the parent's defaults are part of
+     the result, but the parent's `required` options are not enforced. Where
+     both specs declare the same option, the subcommand's own occurrences win,
+     then the parent's (if of the same kind), then the subcommand's default. *)
   val sub : string -> spec -> spec -> spec
 
   (* ---- Parse results --------------------------------------------------- *)
@@ -123,6 +128,10 @@ sig
   val getInt    : result -> string -> int option
   val getString : result -> string -> string option
   val getList   : result -> string -> string list
+
+  (* Every value of an `IntOpt` declared with `repeated = true`, in order; []
+     for any other option. `getInt` returns the last of them. *)
+  val getIntList : result -> string -> int list
 
   (* ---- Help / usage ---------------------------------------------------- *)
 
