@@ -44,7 +44,10 @@ struct
         else if String.sub (s, i) = #"(" andalso String.sub (s, i + 1) = #"*"
              then String.substring (s, 0, i)
         else scan (i + 1)
-    in scan 0 end
+    in
+      (* a line starting with `#` is a comment as a whole *)
+      if String.isPrefix "#" (ltrim s) then "" else scan 0
+    end
 
   (* Split a string into fields on runs of whitespace. *)
   fun fields s =
@@ -73,6 +76,12 @@ struct
     let
       val ls = lines text
 
+      (* number of the last line, for errors found at end of input; the empty
+         field after a final newline is not a line *)
+      val lastLine =
+        Int.max (1, if String.isSuffix "\n" text then length ls - 1
+                    else length ls)
+
       (* annotate each line with its 1-based number, stripped of comments
          and surrounding whitespace *)
       fun clean raw = trim (stripComment raw)
@@ -83,6 +92,8 @@ struct
       fun parseReq ln content =
         case fields content of
           [] => NONE  (* blank after stripping; skip *)
+        | ("}" :: _) => SOME (err ln
+            "unexpected content after `}` on the same line")
         | [p] => SOME (Ok { path = p, version = NONE })
         | [p, v] => SOME (Ok { path = p, version = SOME v })
         | _ => SOME (err ln
@@ -92,7 +103,7 @@ struct
         List.exists (fn (x : require) => #path x = #path r) seen
 
       (* phase 1: find package line *)
-      fun goTop (ln, []) = err ln "missing `package` declaration"
+      fun goTop (_, []) = err lastLine "missing `package` declaration"
         | goTop (ln, raw :: rest) =
             let val c = clean raw in
               if c = "" then goTop (ln + 1, rest)
@@ -121,8 +132,8 @@ struct
                 | _ => err ln "expected `require {` block"
             end
 
-      and goInReq (ln, [], _, _) =
-            err ln "unterminated `require` block: missing `}`"
+      and goInReq (_, [], _, _) =
+            err lastLine "unterminated `require` block: missing `}`"
         | goInReq (ln, raw :: rest, name, acc) =
             let val c = clean raw in
               if c = "" then goInReq (ln + 1, rest, name, acc)
@@ -163,6 +174,27 @@ struct
       "require {\n" ^ body ^ "}\n"
     end
 
+  fun validate (m : manifest) : (manifest, string) result =
+    let
+      fun badToken s =
+        s = "" orelse String.isSubstring "(*" s
+        orelse List.exists (fn c => isWs c orelse c = #"\n") (String.explode s)
+      fun quote s = "`" ^ String.toString s ^ "`"
+      fun go (_, []) = Ok m
+        | go (seen, { path, version } :: rest) =
+            if badToken path orelse String.isPrefix "#" path orelse path = "}"
+            then Err ("invalid dependency path " ^ quote path)
+            else if (case version of SOME v => badToken v | NONE => false)
+            then Err ("invalid version " ^ quote (Option.valOf version)
+                      ^ " for " ^ path)
+            else if List.exists (fn p => p = path) seen
+            then Err ("duplicate dependency: " ^ path)
+            else go (path :: seen, rest)
+    in
+      if badToken (#name m) then Err ("invalid package name " ^ quote (#name m))
+      else go ([], #requires m)
+    end
+
   (* ---- registry ------------------------------------------------------ *)
 
   fun registryOf assoc =
@@ -198,7 +230,7 @@ struct
     let
       val rootPath = #name root
 
-      (* Collect the closure of import paths reachable from root's requires.
+      (* Collect the closure of import paths reachable from the root.
          We also accumulate, per path: the merged version (option) and the
          sorted set of its direct deps. Missing/conflict reported eagerly. *)
 
@@ -274,13 +306,18 @@ struct
                   reqs
             in expand (acc', newFrontier) end
 
-      (* seed with the root's own requires *)
-      val seeded = expand ([], [(rootPath, #requires root)])
+      (* seed with the root manifest itself, so that a dependency on the root
+         path is an edge back to this manifest, not a registry lookup *)
+      val seeded =
+        expand ([(rootPath, (NONE, sortUniq (List.map #path (#requires root))))],
+                [(rootPath, #requires root)])
 
-      (* Now `seeded` maps every transitive dep path to (version, deps).
+      (* Now `seeded` maps the root and every transitive dep path to
+         (version, deps).
          Build a deterministic topological order via Kahn's algorithm with
          lexicographic tie-breaking, restricting edges to nodes within the
-         closure (the root is excluded from the node set). *)
+         closure. The root is a node here so that a cycle through it is
+         found; it is dropped from the final order. *)
 
       val nodes = sortUniq (List.map #1 seeded)
 
@@ -360,7 +397,7 @@ struct
                 raise Resolve (Cycle (findCycle remaining))
           end
 
-      val orderPaths = kahn (nodes, [])
+      val orderPaths = List.filter (fn p => p <> rootPath) (kahn (nodes, []))
 
       fun toResolved path =
         case lookup seeded path of

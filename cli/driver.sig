@@ -7,7 +7,8 @@
 
    Safety: shell-outs are restricted to `git`, `gh`, `mlton`, `poly`, and
    `polyc`, and clones only ever write into the repo's own `lib/` subtree.
-   The driver never deletes anything outside the working directory. *)
+   The only thing the driver ever deletes is its own staging directory,
+   `lib/.sml-pkg-staging`. *)
 
 signature DRIVER =
 sig
@@ -34,6 +35,18 @@ sig
   (* The local vendor directory for an import path, relative to root:
      `lib/<importpath>`. *)
   val vendorDir : string -> string
+
+  (* Create a directory and its missing parents. *)
+  val mkdirs : string -> unit
+
+  (* `fetchPackage importPath`: clone https://<importPath>.git into a staging
+     directory and move the package's own subtree, the repository's
+     `lib/<importPath>/`, to `vendorDir importPath`, together with the
+     repository's `sml.pkg` so that `scanRegistry` knows its requires. Only
+     `github.com/<owner>/<repo>` paths are supported, and `lib/<importPath>`
+     must not be or pass through a symbolic link in the clone. Raises DriverError on
+     failure, leaving nothing at `vendorDir importPath`. *)
+  val fetchPackage : string -> unit
 
   (* `gitClone url dest`: shell out to `git clone --depth 1 url dest`.
      Returns true on success. `dest` must be inside the repo's `lib/`. *)

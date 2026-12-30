@@ -10,6 +10,7 @@
 # The IMPURE CLI driver (cli/) is a TOOL, not part of the purity guarantee:
 #   make driver     build bin/sml-pkg (MLton; links the vendored sml-cli)
 #   make smoke      build the driver, then run `sml-pkg resolve` here
+#   make test-driver  build the driver, then run its shell tests (needs git)
 #   make clean      remove build artifacts
 
 MLTON      ?= mlton
@@ -21,7 +22,7 @@ CLI_MLB    := cli/pkg.mlb
 SRCS       := $(wildcard $(LIBDIR)/*.sml $(LIBDIR)/*.sig) $(wildcard test/*.sml) $(TEST_MLB) $(LIBDIR)/sources.mlb
 DRIVER_SRCS := $(wildcard $(LIBDIR)/* $(CLIDIR)/* cli/*) $(CLI_MLB)
 
-.PHONY: all test poly test-poly verify-identical all-tests example driver smoke clean example-poly
+.PHONY: all test poly test-poly verify-identical all-tests example driver smoke test-driver clean example-poly
 
 all: $(BIN)/test-mlton
 
@@ -58,6 +59,9 @@ $(BIN)/sml-pkg: $(DRIVER_SRCS) | $(BIN)
 
 smoke: driver
 	./$(BIN)/sml-pkg resolve
+
+test-driver: driver
+	sh test/driver.sh $(BIN)/sml-pkg
 
 $(BIN):
 	mkdir -p $(BIN)
